@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pritam's Creation</title>
+    <link rel="icon" href="profile.jpg" type="image/x-icon">
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; }
+        #ui { position: absolute; bottom: 20px; left: 20px; color: #fff; pointer-events: none; }
+        .label { font-size: 14px; opacity: 0.7; margin-bottom: 5px; }
+        .status { font-weight: bold; color: #00ffcc; text-transform: uppercase; letter-spacing: 1px; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #fff; }
+    </style>
+</head>
+<body>
+    <div id="loading">Initialising Gesture Engine...</div>
+    <div id="ui">
+        <div class="label">Current Template:</div>
+        <div id="mode-text" class="status">Sphere</div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+    <script type="module">
+        import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js";
+
+        const PARTICLE_COUNT = 25000;
+        let scene, camera, renderer, particles, handLandmarker;
+        let video, lastVideoTime = -1;
+        let currentMode = 'sphere';
+
+        const shapes = {
+            sphere: () => {
+                const arr = new Float32Array(PARTICLE_COUNT * 3);
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                    const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                    arr.set([Math.cos(theta) * Math.sin(phi) * 2, Math.sin(theta) * Math.sin(phi) * 2, Math.cos(phi) * 2], i * 3);
+                }
+                return arr;
+            },
+            heart: () => {
+                const arr = new Float32Array(PARTICLE_COUNT * 3);
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    const t = Math.random() * Math.PI * 2;
+                    const x = 16 * Math.pow(Math.sin(t), 3);
+                    const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    arr.set([x * 0.15, y * 0.15, (Math.random() - 0.5) * 0.5], i * 3);
+                }
+                return arr;
+            },
+            saturn: () => {
+                const arr = new Float32Array(PARTICLE_COUNT * 3);
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    if (i < PARTICLE_COUNT * 0.5) { // Planet
+                        const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.5));
+                        const theta = Math.sqrt(PARTICLE_COUNT * 0.5 * Math.PI) * phi;
+                        arr.set([Math.cos(theta) * Math.sin(phi) * 1.5, Math.sin(theta) * Math.sin(phi) * 1.5, Math.cos(phi) * 1.5], i * 3);
+                    } else { // Rings
+                        const angle = Math.random() * Math.PI * 2;
+                        const radius = 2.5 + Math.random() * 0.7;
+                        arr.set([Math.cos(angle) * radius, (Math.random() - 0.5) * 0.1, Math.sin(angle) * radius], i * 3);
+                    }
+                }
+                return arr;
+            },
+            fireworks: () => {
+                const arr = new Float32Array(PARTICLE_COUNT * 3);
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    const r = 4 + Math.random() * 2;
+                    const theta = Math.random() * Math.PI * 2;
+                    const phi = Math.random() * Math.PI;
+                    arr.set([r * Math.sin(phi) * Math.cos(theta), r * Math.sin(phi) * Math.sin(theta), r * Math.cos(phi)], i * 3);
+                }
+                return arr;
+            }
+        };
+
+        async function init() {
+            // Setup Three.js
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 10;
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(shapes.sphere(), 3));
+            const mat = new THREE.PointsMaterial({ size: 0.03, color: 0x00ffff, transparent: true, blending: THREE.AdditiveBlending });
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+
+            // Setup Hand Tracking
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
+
+            video = document.createElement('video');
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            video.srcObject = stream;
+            video.play();
+            video.onloadeddata = () => { document.getElementById('loading').style.display = 'none'; animate(); };
+        }
+
+        function updateMode(newMode, color) {
+            if (currentMode !== newMode) {
+                particles.geometry.setAttribute('position', new THREE.BufferAttribute(shapes[newMode](), 3));
+                particles.material.color.setHex(color);
+                currentMode = newMode;
+                document.getElementById('mode-text').innerText = newMode;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+                const results = handLandmarker.detectForVideo(video, performance.now());
+                if (results.landmarks && results.landmarks[0]) {
+                    const hand = results.landmarks[0];
+                    const thumb = hand[4], index = hand[8], pinky = hand[20], middle = hand[12];
+                    
+                    // Follow index finger
+                    particles.position.lerp(new THREE.Vector3((0.5 - index.x) * 15, (0.5 - index.y) * 15, 0), 0.1);
+
+                    const pinch = Math.hypot(index.x - thumb.x, index.y - thumb.y);
+                    const stretch = Math.hypot(thumb.x - pinky.x, thumb.y - pinky.y);
+                    const twoFingers = Math.hypot(index.x - middle.x, index.y - middle.y);
+
+                    if (pinch < 0.05) updateMode('heart', 0xff0066);
+                    else if (stretch > 0.3) updateMode('fireworks', 0xffffff);
+                    else if (twoFingers < 0.04) updateMode('saturn', 0xffcc00);
+                    else updateMode('sphere', 0x00ffff);
+                }
+                lastVideoTime = video.currentTime;
+            }
+            particles.rotation.y += 0.01;
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
